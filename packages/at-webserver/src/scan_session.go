@@ -17,16 +17,17 @@ import (
 const scanJournalPath = "/overlay/at-webserver/scan-session.json"
 
 type scanSession struct {
-	Changed  bool   `json:"changed"`
-	Port     string `json:"port"`
-	Parent   int    `json:"parent"`
-	Deadline int64  `json:"deadline"`
-	NR       string `json:"nr"`
-	LTE      string `json:"lte"`
-	ClearNR  bool   `json:"clear_nr"`
-	ClearLTE bool   `json:"clear_lte"`
-	Autodial string `json:"autodial"`
-	Active   []int  `json:"active"`
+	Changed  bool        `json:"changed"`
+	Port     string      `json:"port"`
+	Parent   int         `json:"parent"`
+	Deadline int64       `json:"deadline"`
+	NR       string      `json:"nr"`
+	LTE      string      `json:"lte"`
+	ClearNR  bool        `json:"clear_nr"`
+	ClearLTE bool        `json:"clear_lte"`
+	Autodial string      `json:"autodial"`
+	Active   []int       `json:"active"`
+	Families map[int]int `json:"families,omitempty"`
 }
 
 func scanLockCommand(prefix, text string) (string, bool, error) {
@@ -97,8 +98,8 @@ func scanLockCommand(prefix, text string) (string, bool, error) {
 	return command, mode == 1 || mode == 2, nil
 }
 
-func activeNDIS(text string) ([]int, error) {
-	active := map[int]bool{}
+func activeFamilies(text string) (map[int]int, error) {
+	active := map[int]int{}
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
 		if !strings.HasPrefix(line, "^NDISSTATQRY:") {
@@ -112,17 +113,23 @@ func activeNDIS(text string) ([]int, error) {
 		if e != nil || cid < 1 || cid > 11 {
 			return nil, errors.New("数据连接编号无效")
 		}
-		if fields[1] == "1" || len(fields) >= 9 && fields[5] == "1" {
-			active[cid] = true
+		for i := 1; i+3 < len(fields); i += 4 {
+			if fields[i] != "1" {
+				continue
+			}
+			switch strings.ToUpper(fields[i+3]) {
+			case "IPV4":
+				active[cid] |= 1
+			case "IPV6":
+				active[cid] |= 2
+			case "IPV4V6":
+				active[cid] |= 3
+			default:
+				active[cid] |= 4
+			}
 		}
 	}
-	var out []int
-	for cid := 1; cid <= 11; cid++ {
-		if active[cid] {
-			out = append(out, cid)
-		}
-	}
-	return out, nil
+	return active, nil
 }
 
 func autodialCommand(text string) (string, error) {
@@ -190,10 +197,20 @@ func writeScanJournal(path string, s scanSession) error {
 }
 
 func (q *qmodemBackend) prepareScan(ctx context.Context, timeout time.Duration) (restore func() error, err error) {
-	path := q.scanJournal
-	if path == "" {
-		path = scanJournalPath
+	path := q.journalPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, err
 	}
+	// The passive cell-preference worker takes this same lock before inspecting the journal.
+	unlock, err := lockScanJournal(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	if _, e := os.Stat(path); e == nil {
 		return nil, errors.New("上次扫描正在恢复网络，请稍后重试")
 	}
@@ -243,13 +260,20 @@ func (q *qmodemBackend) prepareScan(ctx context.Context, timeout time.Duration) 
 	if e != nil {
 		return nil, e
 	}
-	s.Active, e = activeNDIS(data)
+	s.Families, e = activeFamilies(data)
 	if e != nil {
 		return nil, e
+	}
+	for cid := 1; cid <= 11; cid++ {
+		if s.Families[cid] != 0 {
+			s.Active = append(s.Active, cid)
+		}
 	}
 	if e = writeScanJournal(path, s); e != nil {
 		return nil, e
 	}
+	unlock()
+	unlock = nil
 	cleanup := func() error {
 		c, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 		defer cancel()
@@ -344,6 +368,13 @@ func startScanGuard(path string) error {
 	return nil
 }
 
+func (q *qmodemBackend) journalPath() string {
+	if q.scanJournal != "" {
+		return q.scanJournal
+	}
+	return scanJournalPath
+}
+
 func (q *qmodemBackend) restoreScanJournal(ctx context.Context, path string) error {
 	unlock, err := lockScanJournal(ctx, path)
 	if err != nil {
@@ -364,6 +395,28 @@ func (q *qmodemBackend) restoreScanJournal(ctx context.Context, path string) err
 	if !s.Changed {
 		return os.Remove(path)
 	}
+	if err = q.applyScanNetwork(ctx, s); err != nil {
+		return err
+	}
+	for _, restriction := range []struct {
+		enabled         bool
+		prefix, command string
+	}{
+		{s.ClearNR, "^NRFREQLOCK", s.NR}, {s.ClearLTE, "^LTEFREQLOCK", s.LTE},
+	} {
+		if restriction.enabled {
+			if err := q.checkLock(ctx, restriction.prefix, restriction.command); err != nil {
+				return err
+			}
+		}
+	}
+	return os.Remove(path)
+}
+
+// Apply radio restrictions and reconnect the same data sessions. A relock keeps
+// the original journal until both the new serving cell and frequency lock are verified.
+func (q *qmodemBackend) applyScanNetwork(ctx context.Context, s scanSession) error {
+	var err error
 	if !strings.HasPrefix(s.NR, "AT^NRFREQLOCK=") || !strings.HasPrefix(s.LTE, "AT^LTEFREQLOCK=") || !strings.HasPrefix(s.Autodial, "AT^SETAUTODIAL=") {
 		return errors.New("扫描恢复命令无效")
 	}
@@ -394,36 +447,40 @@ func (q *qmodemBackend) restoreScanJournal(ctx context.Context, path string) err
 			return err
 		}
 	}
+	return q.waitScanData(ctx, s)
+}
+
+func (q *qmodemBackend) waitScanData(ctx context.Context, s scanSession) error {
 	for _, cid := range s.Active {
 		if cid < 1 || cid > 11 {
 			return errors.New("恢复连接编号无效")
 		}
 		var last error
 		for i := 0; i < 12; i++ {
+			connected := false
 			var r ATResponse
 			r, last = q.scanAT(ctx, "AT^NDISSTATQRY?")
 			if last == nil {
-				active, e := activeNDIS(r.Text())
+				active, e := activeFamilies(r.Text())
 				if e == nil {
-					for _, v := range active {
-						if v == cid {
-							last = nil
-							goto restored
-						}
+					connected = active[cid] != 0
+					required := s.Families[cid] & 3
+					if connected && active[cid]&required == required {
+						goto restored
 					}
 				}
 			}
-			if s.Autodial == "AT^SETAUTODIAL=0" {
+			if !connected && s.Autodial == "AT^SETAUTODIAL=0" {
 				_, last = q.scanAT(ctx, fmt.Sprintf("AT^NDISDUP=%d,1", cid))
 			}
 			if !sleepCtx(ctx, 2*time.Second) {
 				return ctx.Err()
 			}
 		}
-		return fmt.Errorf("等待数据连接恢复超时: %v", last)
+		return fmt.Errorf("数据连接 CID %d 未恢复到原地址族，最后查询错误：%v", cid, last)
 	restored:
 	}
-	return os.Remove(path)
+	return nil
 }
 
 func recoverScanFile(path string, watch bool) error {

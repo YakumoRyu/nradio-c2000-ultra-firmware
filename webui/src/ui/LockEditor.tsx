@@ -41,6 +41,7 @@ export const LockEditor: React.FC<Props> = ({
   onMobilityChange,
 }) => {
   const bands = kind === 'lte' ? LTE_BANDS : NR_BANDS;
+  const groupId = React.useId();
   const label = lockKindLabel(kind);
   const patch = (index: number, next: Partial<LockItem>) => {
     const copy = [...items];
@@ -51,7 +52,7 @@ export const LockEditor: React.FC<Props> = ({
   return (
     <>
       <Field label="锁频类型">
-        <RadioGroup value={type} onChange={(e) => onTypeChange(e.target.value)}>
+        <RadioGroup name={groupId + '-type'} value={type} onChange={(e) => onTypeChange(e.target.value)}>
           {LOCK_TYPES.map((o) => (
             <Radio key={o.value} value={o.value}>
               {o.label}
@@ -61,7 +62,7 @@ export const LockEditor: React.FC<Props> = ({
       </Field>
       {type !== 0 && onMobilityChange && (
         <Field label="移动性设置">
-          <RadioGroup value={mobility} onChange={(e) => onMobilityChange(e.target.value)}>
+          <RadioGroup name={groupId + '-mobility'} value={mobility} onChange={(e) => onMobilityChange(e.target.value)}>
             <Radio value={0}>禁止重选和切换</Radio>
             <Radio value={1}>允许重选和切换</Radio>
           </RadioGroup>

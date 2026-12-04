@@ -19,6 +19,7 @@ import {
   checkArfcn,
   checkPci,
   emptyLockItem,
+  toLockLists,
   type LockItem,
 } from '@/modem/lock';
 import { atErrorText, setFlightMode, sleep } from '@/modem/atx';
@@ -32,12 +33,37 @@ const at = () => ATService.getInstance();
 
 type Neighbor = { type: string; arfcn: string; pci: number; rsrp: string | number; rsrq?: string | number; sinr?: string | number; rxlev?: string; band?: number };
 
+type RelockStatus = {
+  id: number;
+  phase: 'idle' | 'running' | 'done' | 'error';
+  message?: string;
+  cells?: { pci: number }[];
+  serving?: { arfcn: number; pci: number; rsrp: number };
+};
+
+const relockStatus = async (command = 'AT+NRRELOCK?'): Promise<RelockStatus | null> => {
+  const response = await at().sendCommand(command);
+  if (!response.success || typeof response.data !== 'string') {
+    if (command !== 'AT+NRRELOCK?') throw new Error(atErrorText(response, '启动重锁失败'));
+    return null;
+  }
+  try {
+    const line = response.data.split(/\r?\n/).find((item) => item.startsWith('+NRRELOCK:'));
+    const value = line && JSON.parse(line.slice('+NRRELOCK:'.length)) as RelockStatus;
+    if (value && ['idle', 'running', 'done', 'error'].includes(value.phase)) return value;
+  } catch { /* Older servers do not provide a relock status. */ }
+  if (command !== 'AT+NRRELOCK?') throw new Error('重锁应答无法识别，请刷新查看设备状态');
+  return null;
+};
+
 const emptyItem = emptyLockItem;
 
 const NetworkSettings: React.FC = () => {
   const isNarrow = useMediaQuery('(max-width: 640px)');
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [commandBusy, setBusy] = useState(false);
+  const [relock, setRelock] = useState<RelockStatus | null>(null);
+  const busy = commandBusy || relock?.phase === 'running';
   const [activeKeys, setActiveKeys] = useState<string[]>(['nrLock']);
   const [lteLockType, setLteLockType] = useState(0);
   const [nrLockType, setNrLockType] = useState(0);
@@ -130,6 +156,9 @@ const NetworkSettings: React.FC = () => {
   const fetchCurrent = async () => {
     setLoading(true);
     try {
+      const status = await relockStatus();
+      if (status) setRelock(status);
+      if (status?.phase === 'running') return;
       const lte = await at().sendCommand('AT^LTEFREQLOCK?');
       if (lte.success && lte.data) {
         const parsed = parseLockResponse(String(lte.data), '^LTEFREQLOCK');
@@ -160,6 +189,26 @@ const NetworkSettings: React.FC = () => {
 
   useATReady(fetchCurrent);
 
+  useEffect(() => {
+    if (relock?.phase !== 'running') return undefined;
+    let active = true;
+    let timer: number;
+    const poll = async () => {
+      try {
+        const status = await relockStatus();
+        if (!active) return;
+        if (status && status.phase !== 'running') {
+          setRelock(status);
+          void fetchCurrent();
+          return;
+        }
+      } catch { /* A transient websocket disconnect does not stop the device-side job. */ }
+      if (active) timer = window.setTimeout(poll, 2000);
+    };
+    timer = window.setTimeout(poll, 1500);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [relock?.phase, relock?.id]);
+
   const query5G = async () => {
     await sleep(200);
     const res = await at().sendCommand('AT^C5GOPTION?');
@@ -186,6 +235,15 @@ const NetworkSettings: React.FC = () => {
     try {
       const lteCmd = buildLteCmd();
       const nrCmd = buildNrCmd();
+      if (nrLockType === 1 && relock) {
+        const request = {
+          lte: { ...toLockLists('lte', lteLockType, lteItems), mobility: lteMobility },
+          nr: { ...toLockLists('nr', nrLockType, nrItems), mobility: nrMobility },
+        };
+        const status = await relockStatus('AT+NRRELOCK=' + JSON.stringify(request));
+        if (status) setRelock(status);
+        return;
+      }
       radioOff = true;
       const ok = await setFlightMode(true);
       if (!ok) throw new Error('开启飞行模式失败');
@@ -424,6 +482,15 @@ const NetworkSettings: React.FC = () => {
           />
         ) : null}
         <PageCard title="锁频设置" extra={<Button theme="solid" type="primary" loading={busy} disabled={scanning} onClick={applyLock}>应用锁频</Button>}>
+          {relock?.phase === 'running' && <Banner type="info" title="正在比较所选频点的小区并恢复拨号，5G 会短暂中断。" />}
+          {relock?.phase === 'error' && <Banner type="warning" title={'上次重锁未完成 · ' + relock.message} />}
+          {relock?.phase === 'done' && relock.serving && (
+            <Banner type="success" title={'上次重锁已确认驻留 · 频点 ' + relock.serving.arfcn + ' · PCI ' + relock.serving.pci
+              + ' · RSRP ' + relock.serving.rsrp + ' dBm（实测 ' + (relock.cells?.length ?? 0) + ' 个候选小区）'} />
+          )}
+          {nrLockType === 1 && relock && relock.phase !== 'running' && (
+            <Typography.Text type="tertiary" size="small">应用时会短暂断开 5G，按 RSRP 选择所填频点上当前运营商信号最强的小区。</Typography.Text>
+          )}
           <Collapse activeKey={activeKeys} onChange={(keys) => setActiveKeys(Array.isArray(keys) ? keys : [keys])}>
             <Collapse.Panel header="4G 锁频设置" itemKey="lteLock">
               <LockEditor

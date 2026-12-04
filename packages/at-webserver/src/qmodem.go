@@ -340,6 +340,11 @@ func (q *qmodemBackend) scanCommand(ctx context.Context, command string, timeout
 			resultErr = errors.Join(resultErr, err)
 		}
 	}()
+	return q.collectScan(ctx, command, timeout, stream)
+}
+
+// The caller holds the port lease and has already prepared an idle radio.
+func (q *qmodemBackend) collectScan(ctx context.Context, command string, timeout time.Duration, stream func(string)) (ATResponse, error) {
 	lines := make(chan string, maxResponseLines)
 	q.scanMu.Lock()
 	q.scan = lines

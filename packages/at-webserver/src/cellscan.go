@@ -86,6 +86,10 @@ func (s *WSServer) cellScanState() *atCommandResponse {
 
 func (s *WSServer) startCellScan(command string) *atCommandResponse {
 	s.scan.mu.Lock()
+	if s.relock.Phase == "running" {
+		s.scan.mu.Unlock()
+		return errResponse("正在重新锁定 NR 小区")
+	}
 	if s.scan.running {
 		s.scan.mu.Unlock()
 		return errResponse("扫频正在进行中，请先取消")

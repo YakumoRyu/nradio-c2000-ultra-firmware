@@ -175,9 +175,38 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(target,home)
         self.assertFalse(m.acceptable(home|{'sinr':-3},self.current,self.cfg))
         self.assertFalse(m.home_cell(self.current,self.cfg))
-        state,target=m.decide(home,[home|{'pci':555,'rsrp':-61}],{},self.cfg,10180)
-        self.assertIsNone(target)
-        self.assertEqual(state['phase'],'preferred_frequency_active')
+        stronger=home|{'pci':555,'rsrp':-61}
+        state={}
+        for t in (10180,10240,10300):
+            state,target=m.decide(home,[stronger],state,self.cfg,t)
+        self.assertEqual(target,stronger)
+        self.assertFalse(m.acceptable(home,stronger,self.cfg))
+
+    def test_frequency_mode_survives_multiple_checks_at_the_selected_cell(self):
+        cfg={'enabled':'1','preferred_mobility':'1','preferred_arfcn':'635000','preferred_pci':'100'}
+        pref='AT^NRFREQLOCK=1,1,1,"78","635000","1"'
+        hint='AT^NRFREQLOCK=2,1,1,"78","635000","1","100"'
+        replies={pref:'^NRFREQLOCK: 1\n1,1\n78,635000,1\nOK',hint:'^NRFREQLOCK: 2\n1,1\n78,635000,1,100\nOK'}
+        for owned in (False,True):
+            with self.subTest(owned=owned),tempfile.TemporaryDirectory() as d:
+                active=hint if owned else pref
+                writes=[]
+                def at(port,cmd):
+                    nonlocal active
+                    if cmd==m.LOCK_QUERY:return replies[active]
+                    if cmd=='AT^MONSC':return '^MONSC: NR,460,01,635000,1,100000001,64,100001,-70,-10,22\nOK'
+                    if cmd=='AT^MONNC':return '^MONNC: NR,635000,18D,-88,-14,3\nOK'
+                    self.assertEqual(cmd,pref)
+                    writes.append(cmd)
+                    active=cmd
+                    return 'OK'
+                with self.runtime(Path(d),at),patch.object(m,'config',return_value=cfg),patch.object(sys,'argv',['cell-preference']):
+                    if owned:m.atomic(m.HISTORY/'last-selection.json',{'baseline':pref,'requested':hint,'confirmed':self.current})
+                    for now in (10000,10060,10120,10180):
+                        with patch.object(m.time,'time',return_value=now):m.main()
+                    state=m.load(m.STATE)
+                    self.assertEqual((active,state['lock_owner'],state['current']['pci']),(pref,'preference',100))
+                    self.assertEqual(writes,[pref] if owned else [])
 
     def test_mobile_loss_unlocks_and_continues_observing_then_relocks_home(self):
         cfg={'enabled':'1','preferred_mobility':'1','preferred_arfcn':'635000','preferred_pci':'100'}

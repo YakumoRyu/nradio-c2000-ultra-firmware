@@ -228,12 +228,17 @@ func (c *ATClient) SendLongCommand(ctx context.Context, command string, timeout 
 	if timeout <= 0 {
 		timeout = commandTimeout
 	}
+	done := c.beginLongCommand()
+	defer done()
+	return c.sendCommand(ctx, command, timeout, stream)
+}
+
+func (c *ATClient) beginLongCommand() func() {
 	c.longCmd.Add(1)
-	defer func() {
+	return func() {
 		c.longCmdEnd.Store(time.Now().UnixNano())
 		c.longCmd.Add(-1)
-	}()
-	return c.sendCommand(ctx, command, timeout, stream)
+	}
 }
 
 // LongCommandActive 表示当前有长命令（扫频）占着模组。

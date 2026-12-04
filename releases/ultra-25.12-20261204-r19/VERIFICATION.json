@@ -1,0 +1,38 @@
+{
+  "release": "ultra-25.12-20261204-r19",
+  "kind": "prerelease",
+  "base": "ultra-25.12-20261126-r18",
+  "kernel": "6.12.103",
+  "kernel_identical_to_base": true,
+  "firmware_signature_verified": true,
+  "changed_paths_from_r18": [
+    "etc/ultra-release",
+    "usr/bin/at-webserver",
+    "usr/lib/opkg/info/at-webserver.control",
+    "usr/lib/opkg/info/at-webserver.list",
+    "usr/lib/opkg/status",
+    "usr/libexec/cell-preference",
+    "usr/sbin/ultra-package-feeds",
+    "www/5700/assets/index-CSSk-gvH.js",
+    "www/5700/assets/index-DuHupfE9.js",
+    "www/5700/index.html"
+  ],
+  "extracted_entries_verified": 8467,
+  "offline_feeds_verified": 10,
+  "index_package_digests_verified": 690,
+  "qemu_userspace_checks_passed": 23,
+  "whole_image_hardware_boot_verified": false,
+  "hardware_application_checks": {
+    "physical_router_verified": true,
+    "single_manual_reselection_seconds": 36.5,
+    "actual_serving_cell_confirmed": true,
+    "frequency_mode_and_mobility_verified_after_reload": true,
+    "consecutive_periodic_checks": 4,
+    "cellular_ipv4_https": 200,
+    "cellular_ipv6_https": 200
+  },
+  "sha256": {
+    "ultra-25.12-20261204-r19-nradio-c2000ultra-sysupgrade.bin": "cad137873dba1f3f09550bdf78ea8f68404098b9702abf3eef2400dc002d6051",
+    "ultra-25.12-20261204-r19-optional-packages.tar.gz": "31e3db2c9833ff994920791a8fba25a18e05772a902a7ea2396c234e51af1765"
+  }
+}

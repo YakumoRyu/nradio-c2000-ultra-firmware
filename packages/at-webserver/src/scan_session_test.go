@@ -111,8 +111,8 @@ func TestScanSnapshotParsers(t *testing.T) {
 	if c, h, e := scanLockCommand("^LTEFREQLOCK", "^LTEFREQLOCK: 3\n0,2\n1\n3\nOK"); e != nil || h || c != `AT^LTEFREQLOCK=3,0,2,"1,3"` {
 		t.Fatal(c, h, e)
 	}
-	c, e := activeNDIS("^NDISSTATQRY: 1,1,,,\"IPV4\",0,,,\"IPV6\"\n^NDISSTATQRY: 2,0,,,\"IPV4\",1,,,\"IPV6\"\nOK")
-	if e != nil || len(c) != 2 {
+	c, e := activeFamilies("^NDISSTATQRY: 1,1,,,\"IPV4\",0,,,\"IPV6\"\n^NDISSTATQRY: 2,0,,,\"IPV4\",1,,,\"IPV6\"\n^NDISSTATQRY: 3,1,,,\"IPV4\",1,,,\"IPV6\"\nOK")
+	if e != nil || len(c) != 3 || c[1] != 1 || c[2] != 2 || c[3] != 3 {
 		t.Fatal(c, e)
 	}
 	if !rrcIdle("^RRCSTAT: 0,0\nOK") || rrcIdle("^RRCSTAT: 0,1\nOK") {

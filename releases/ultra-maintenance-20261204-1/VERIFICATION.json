@@ -1,0 +1,28 @@
+{
+  "release": "ultra-maintenance-20261204-1",
+  "upgrades_from": "r18 with matching r3 package and selection helper",
+  "webui": "3.0.2-r4",
+  "archive_sha256": "97852bc206cd936343004ad90068e7493ce54702b3b53749387f470d089a6a2a",
+  "r4_ipk_sha256": "cacccc5a3ab7ca8cd7b4a70a41d154d07b699602999077d2f52c649a1b9cd4ad",
+  "rollback_r3_ipk_sha256": "5a67e446fcf8a007de9cfa4ae74d5aac30505286082806103604044d841173cc",
+  "selection_helper_sha256": "5b9ff8ea36eebf5a40d592349df0a01c83cadfa2fcd58de89ea99a7fe9c1717d",
+  "rebuilt_binary_matches_hardware_package": true,
+  "rebuilt_webui_matches_hardware_package": true,
+  "native_opkg_tested_on_offline_r18_root": [
+    "apply",
+    "repeat apply",
+    "preserve config edits",
+    "rollback",
+    "repeat rollback"
+  ],
+  "runtime_service_control_in_offline_test": "simulated",
+  "hardware_application_checks": {
+    "physical_router_verified": true,
+    "single_manual_reselection_seconds": 36.5,
+    "actual_serving_cell_confirmed": true,
+    "frequency_mode_and_mobility_verified_after_reload": true,
+    "consecutive_periodic_checks": 4,
+    "cellular_ipv4_https": 200,
+    "cellular_ipv6_https": 200
+  }
+}

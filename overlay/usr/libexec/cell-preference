@@ -122,7 +122,8 @@ def home_cell(row,cfg):
             (row.get('arfcn'),row.get('scs'),row.get('pci'))==(cfg['preferred_arfcn'],cfg['preferred_scs'],cfg['preferred_pci']))
 
 def acceptable(row,current,cfg):
-    if home_cell(row,cfg):
+    returning=(row['arfcn'],row['scs'])!=(current['arfcn'],current['scs'])
+    if home_cell(row,cfg) and (returning or key(row)==key(current)):
         return (row['rsrp']>=current['rsrp']-3 and row['sinr']>=max(cfg['min_sinr_db'],current['sinr']-cfg['max_sinr_loss_db'])
                 and row['rsrq']>=current['rsrq']-cfg['max_rsrq_loss_db'])
     return improves(row,current,cfg)
@@ -136,9 +137,9 @@ def decide(current,candidates,state,cfg,now):
     mobile=cfg['preferred_mobility']
     eligible=[]
     for row in candidates:
-        if home_cell(current,cfg) and current['sinr']>=cfg['min_sinr_db'] and not home_cell(row,cfg):
-            continue
         same_channel=(row['arfcn'],row['scs'])==(current['arfcn'],current['scs'])
+        if home_cell(current,cfg) and current['sinr']>=cfg['min_sinr_db'] and not same_channel:
+            continue
         on_preference=(row['arfcn'],row['scs'])==(preferred,cfg['preferred_scs'])
         if same_channel and (mobile or not preferred or on_preference) or mobile and on_preference:
             if acceptable(row,current,cfg):eligible.append(row)
@@ -148,7 +149,9 @@ def decide(current,candidates,state,cfg,now):
         result.update(phase=phase,candidate=None,count=0,preferred_arfcn=preferred)
         result.pop('better_neighbor',None)
         return result,None
-    best=max(eligible,key=lambda row:(home_cell(row,cfg),row['arfcn']==preferred,row['rsrp'],row['sinr'],row['rsrq']))
+    on_preferred=(current['arfcn'],current['scs'])==(preferred,cfg['preferred_scs'])
+    best=max(eligible,key=lambda row:(not on_preferred and home_cell(row,cfg),row['arfcn']==preferred,
+                                      row['rsrp'],row['sinr'],row['rsrq']))
     if state.get('current') and key(state['current'])!=key(current):result.update(candidate=None,count=0)
     if result.get('candidate')==key(best):
         if now-result.get('candidate_sample_at',0)>=45:
@@ -410,6 +413,26 @@ def main():
             elif not managed:
                 state.update(phase='external_lock_active',current=current,no_nr_samples=0,candidate=None,count=0)
             else:
+                # A PCI hint made from a mobile frequency lock has done its job once
+                # the modem serves the confirmed target. Return to the frequency list.
+                confirmed=selection.get('confirmed')
+                if (owned and cfg['preferred_mobility']==1 and cfg['preferred_arfcn']
+                        and selection.get('baseline')==desired and isinstance(confirmed,dict)
+                        and all(current[k]==confirmed.get(k) for k in ('arfcn','scs','pci'))
+                        and (current['arfcn'],current['scs'])==(cfg['preferred_arfcn'],cfg['preferred_scs'])):
+                    now=time.time()
+                    release={'epoch':now,'baseline':desired,'requested':baseline,'last_recovery':now}
+                    atomic(pending_path,release)
+                    active=restore_transaction(port,release)
+                    pending_path.unlink()
+                    atomic(HISTORY/'last-selection.json',selection|{'retired':True})
+                    observed=read_serving(port)
+                    phase='frequency_lock_restored' if active==desired else 'external_lock_preserved'
+                    state.update(phase=phase,
+                                 expected_lock=active,lock_owner='preference' if active==desired else 'external',
+                                 current=observed,candidate=None,count=0)
+                    report(old_state,state)
+                    return
                 cells=neighbors(at(port,'AT^MONNC'),current,cfg)
                 candidates=list(cells)
                 # After losing the home cell, the modem can hand over on its own.
@@ -433,7 +456,7 @@ def main():
                                  lock_owner='preference' if active==desired else 'external',away_count=0)
                     report(old_state,state)
                     return
-                if home_cell(current,cfg) and (not owned or selection.get('confirmed',{}).get('pci')!=current['pci']
+                if baseline!=desired and home_cell(current,cfg) and (not owned or selection.get('confirmed',{}).get('pci')!=current['pci']
                                                or selection.get('confirmed',{}).get('arfcn')!=current['arfcn']):
                     candidates.append(current)
                 state,target=decide(current,candidates,state,cfg,time.time())

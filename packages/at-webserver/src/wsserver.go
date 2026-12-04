@@ -44,6 +44,7 @@ type WSServer struct {
 	sched   *Scheduler
 
 	scan        cellScanState
+	relock      relockStatus // protected by scan.mu: scan and relock share one radio
 	scanTimeout time.Duration
 
 	mu      sync.RWMutex
@@ -315,6 +316,9 @@ func (s *WSServer) readLoop(c *wsClient) {
 // runCommand 把前端发来的字符串当作 AT 命令执行并整理成应答。
 func (s *WSServer) runCommand(command string) atCommandResponse {
 	s.log.Debugf("收到 AT 命令: %s", strings.TrimSpace(command))
+	if response := s.handleRelock(strings.TrimSpace(command)); response != nil {
+		return *response
+	}
 
 	// AT+CONNECT? 不是真的 AT 命令，用来让前端知道当前走网络还是串口。
 	if strings.TrimSpace(command) == "AT+CONNECT?" {
