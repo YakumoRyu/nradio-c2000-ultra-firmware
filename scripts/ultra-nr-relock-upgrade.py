@@ -14,9 +14,9 @@ import tempfile
 import time
 
 HELPER = 'usr/libexec/cell-preference'
-BACKUP = 'overlay/ultra-hotfix-backups/nr-relock-20261204-r1'
+BACKUP = 'overlay/ultra-hotfix-backups/nr-relock-20261204-r2'
 CONFIG = ('etc/config/at-webserver', 'www/5700/config.json')
-RELEASE = 'ultra-maintenance-20261204-1'
+RELEASE = 'ultra-maintenance-20261204-2'
 
 
 def digest(path):

@@ -50,8 +50,9 @@ func (lock manualRadioLock) command(prefix string) string {
 }
 
 type relockRequest struct {
-	NR  manualRadioLock  `json:"nr"`
-	LTE *manualRadioLock `json:"lte"`
+	NR     manualRadioLock  `json:"nr"`
+	LTE    *manualRadioLock `json:"lte"`
+	Return *onlineReturn    `json:"return,omitempty"`
 }
 
 type nrChannel struct {
@@ -227,12 +228,17 @@ func (q *qmodemBackend) servingOperator(ctx context.Context) (string, error) {
 }
 
 func (q *qmodemBackend) confirmCell(ctx context.Context, plmn string, target measuredNR) (measuredNR, error) {
+	return q.confirmServing(ctx, plmn, target, true)
+}
+
+func (q *qmodemBackend) confirmServing(ctx context.Context, plmn string, target measuredNR, matchPCI bool) (measuredNR, error) {
 	wait := q.scanWait
 	if wait == nil {
 		wait = sleepCtx
 	}
 	const needed = 2
 	matches := 0
+	previousPCI := -1
 	for i := 0; i < 12; i++ {
 		r, e := q.scanAT(ctx, "AT^MONSC")
 		f := servingFields(r.Text())
@@ -241,10 +247,14 @@ func (q *qmodemBackend) confirmCell(ctx context.Context, plmn string, target mea
 			scs, e2 := strconv.Atoi(f[4])
 			pci, e3 := strconv.ParseUint(f[6], 16, 16)
 			power, e4 := strconv.Atoi(f[8])
-			if e1 == nil && e2 == nil && e3 == nil && e4 == nil && freq == target.ARFCN && scs == target.SCS && int(pci) == target.PCI && power >= -156 && power <= -31 {
+			if e1 == nil && e2 == nil && e3 == nil && e4 == nil && freq == target.ARFCN && scs == target.SCS && pci <= 1007 && (!matchPCI || int(pci) == target.PCI) && power >= -156 && power <= -31 {
+				if int(pci) != previousPCI {
+					matches = 0
+					previousPCI = int(pci)
+				}
 				matches++
 				if matches >= needed {
-					return measuredNR{target.nrChannel, target.PCI, power, signalMetric(f[9], 1, -43, 20), signalMetric(f[10], 1, -23, 50)}, nil
+					return measuredNR{target.nrChannel, int(pci), power, signalMetric(f[9], 1, -43, 20), signalMetric(f[10], 1, -23, 50)}, nil
 				}
 			} else {
 				matches = 0
@@ -275,11 +285,12 @@ func (q *qmodemBackend) checkLock(ctx context.Context, prefix, expected string) 
 }
 
 type relockStatus struct {
-	ID      int64        `json:"id"`
-	Phase   string       `json:"phase"`
-	Message string       `json:"message,omitempty"`
-	Cells   []measuredNR `json:"cells,omitempty"`
-	Serving *measuredNR  `json:"serving,omitempty"`
+	ID        int64        `json:"id"`
+	Phase     string       `json:"phase"`
+	Message   string       `json:"message,omitempty"`
+	Cells     []measuredNR `json:"cells,omitempty"`
+	Serving   *measuredNR  `json:"serving,omitempty"`
+	Attempted bool         `json:"attempted,omitempty"`
 }
 
 func (s *WSServer) handleRelock(command string) *atCommandResponse {
@@ -302,7 +313,12 @@ func (s *WSServer) handleRelock(command string) *atCommandResponse {
 	if s.relock.Phase == "running" {
 		return errResponse("正在重新锁定 NR 小区")
 	}
-	if !strings.HasPrefix(command, relockPrefix) {
+	prefix := relockPrefix
+	automatic := strings.HasPrefix(command, returnPrefix)
+	if automatic {
+		prefix = returnPrefix
+	}
+	if !strings.HasPrefix(command, prefix) {
 		return nil
 	}
 	if s.client.q == nil {
@@ -312,12 +328,18 @@ func (s *WSServer) handleRelock(command string) *atCommandResponse {
 		return errResponse("正在扫频，请等待结束")
 	}
 	var req relockRequest
-	if json.Unmarshal([]byte(strings.TrimPrefix(command, relockPrefix)), &req) != nil {
+	if json.Unmarshal([]byte(strings.TrimPrefix(command, prefix)), &req) != nil || automatic != (req.Return != nil) {
 		return errResponse("无法读取锁频设置")
+	}
+	if automatic {
+		req.LTE = &manualRadioLock{}
 	}
 	channels, err := req.channels()
 	if err != nil {
 		return errResponse(err.Error())
+	}
+	if automatic && (len(channels) != 1 || req.NR.Mobility != 1 || !req.Return.valid()) {
+		return errResponse("在线回切参数无效")
 	}
 	id := time.Now().UnixMilli()
 	s.relock = relockStatus{ID: id, Phase: "running"}
@@ -369,10 +391,21 @@ func (q *qmodemBackend) relockNR(ctx context.Context, req relockRequest, channel
 	if err != nil {
 		return result, err
 	}
-	restore, err := q.prepareScan(ctx, timeout+100*time.Second)
+	var beforeChange func() error
+	if req.Return != nil {
+		beforeChange = func() error {
+			row, e := q.confirmOnlineNeighbor(ctx, req, channels[0], plmn)
+			if e == nil {
+				result.Cells = []measuredNR{row}
+			}
+			return e
+		}
+	}
+	restore, err := q.prepareRadio(ctx, timeout+100*time.Second, req.Return == nil, beforeChange)
 	if err != nil {
 		return result, err
 	}
+	result.Attempted = true
 	committed := false
 	defer func() {
 		if !committed {
@@ -384,20 +417,22 @@ func (q *qmodemBackend) relockNR(ctx context.Context, req relockRequest, channel
 		}
 	}()
 
-	cmd := fmt.Sprintf(`AT^CELLSCAN=3,"%s"`, plmn)
-	if len(channels) == 1 {
-		cmd += fmt.Sprintf(",%d,,,%d", channels[0].ARFCN, channels[0].SCS)
-	}
-	scan, err := q.collectScan(ctx, cmd, timeout, func(string) {})
-	if err != nil {
-		return result, err
-	}
-	if !scan.OK() || scan.HasError() {
-		return result, errors.New("模组未完成定向扫描")
-	}
-	result.Cells = rankedScanCells(scan.Lines, channels, plmn)
-	if len(result.Cells) == 0 {
-		return result, errors.New("所选频点未测到当前运营商的有效 NR 小区")
+	if req.Return == nil {
+		cmd := fmt.Sprintf(`AT^CELLSCAN=3,"%s"`, plmn)
+		if len(channels) == 1 {
+			cmd += fmt.Sprintf(",%d,,,%d", channels[0].ARFCN, channels[0].SCS)
+		}
+		scan, err := q.collectScan(ctx, cmd, timeout, func(string) {})
+		if err != nil {
+			return result, err
+		}
+		if !scan.OK() || scan.HasError() {
+			return result, errors.New("模组未完成定向扫描")
+		}
+		result.Cells = rankedScanCells(scan.Lines, channels, plmn)
+		if len(result.Cells) == 0 {
+			return result, errors.New("所选频点未测到当前运营商的有效 NR 小区")
+		}
 	}
 	target := result.Cells[0]
 
@@ -411,6 +446,9 @@ func (q *qmodemBackend) relockNR(ctx context.Context, req relockRequest, channel
 		return result, err
 	}
 	requestedLTE := req.LTE.command("^LTEFREQLOCK")
+	if req.Return != nil {
+		requestedLTE = original.LTE
+	}
 	requestedNR := req.NR.command("^NRFREQLOCK")
 	// Mark every restriction that can now change, including a previously unlocked radio.
 	// The watchdog always keeps the original values even while a target PCI is being tried.
@@ -419,22 +457,28 @@ func (q *qmodemBackend) relockNR(ctx context.Context, req relockRequest, channel
 	if err = writeScanJournal(path, original); err != nil {
 		return result, err
 	}
-	trial := original
-	trial.NR = fmt.Sprintf(`AT^NRFREQLOCK=2,0,1,"%d","%d","%d","%d"`, target.Band, target.ARFCN, target.SCS, target.PCI)
-	trial.LTE = requestedLTE
-	if err = q.applyScanNetwork(ctx, trial); err != nil {
-		return result, err
+	if req.Return == nil {
+		trial := original
+		trial.NR = fmt.Sprintf(`AT^NRFREQLOCK=2,0,1,"%d","%d","%d","%d"`, target.Band, target.ARFCN, target.SCS, target.PCI)
+		trial.LTE = requestedLTE
+		// Keep data down throughout manual selection; restore it once under the final profile.
+		trial.Autodial, trial.Active = "AT^SETAUTODIAL=0", nil
+		if err = q.applyScanNetwork(ctx, trial); err != nil {
+			return result, err
+		}
+		if err = q.checkLock(ctx, "^NRFREQLOCK", trial.NR); err != nil {
+			return result, err
+		}
+		if _, err = q.confirmCell(ctx, plmn, target); err != nil {
+			return result, err
+		}
 	}
-	if err = q.checkLock(ctx, "^NRFREQLOCK", trial.NR); err != nil {
-		return result, err
-	}
-	if _, err = q.confirmCell(ctx, plmn, target); err != nil {
-		return result, err
-	}
-	// Release the temporary PCI restriction. The saved mode is still the user's
-	// frequency list and mobility setting, so later handovers remain possible.
-	if _, err = q.scanAT(ctx, requestedNR); err != nil {
-		return result, err
+	// MT5700M-CN AT manual 13.13.2: apply the saved NR lock with a subsequent
+	// RF off/on cycle. A successful query alone can still describe a staged lock.
+	for _, command := range []string{requestedNR, "AT+CFUN=0", "AT+CFUN=1"} {
+		if _, err = q.scanAT(ctx, command); err != nil {
+			return result, err
+		}
 	}
 	if err = q.checkLock(ctx, "^NRFREQLOCK", requestedNR); err != nil {
 		return result, err
@@ -442,10 +486,10 @@ func (q *qmodemBackend) relockNR(ctx context.Context, req relockRequest, channel
 	if err = q.checkLock(ctx, "^LTEFREQLOCK", requestedLTE); err != nil {
 		return result, err
 	}
-	if err = q.waitScanData(ctx, original); err != nil {
+	if err = q.resumeScanData(ctx, original); err != nil {
 		return result, err
 	}
-	current, err := q.confirmCell(ctx, plmn, target)
+	current, err := q.confirmServing(ctx, plmn, target, req.Return == nil)
 	if err != nil {
 		return result, err
 	}

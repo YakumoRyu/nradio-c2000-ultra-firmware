@@ -1,0 +1,44 @@
+{
+  "release": "ultra-25.12-20261204-r20",
+  "kind": "prerelease",
+  "base": "ultra-25.12-20261204-r19",
+  "kernel": "6.12.103",
+  "kernel_identical_to_base": true,
+  "firmware_signature_verified": true,
+  "changed_paths_from_r19": [
+    "etc/config/cell_preference",
+    "etc/ultra-release",
+    "usr/bin/at-webserver",
+    "usr/lib/opkg/info/at-webserver.control",
+    "usr/lib/opkg/info/at-webserver.list",
+    "usr/lib/opkg/status",
+    "usr/libexec/cell-preference",
+    "usr/sbin/ultra-package-feeds",
+    "www/5700/assets/index-CmUIrwnI.js",
+    "www/5700/assets/index-DuHupfE9.js",
+    "www/5700/index.html"
+  ],
+  "extracted_entries_verified": 8467,
+  "offline_feeds_verified": 10,
+  "index_package_digests_verified": 690,
+  "qemu_userspace_checks_passed": 23,
+  "whole_image_hardware_boot_verified": false,
+  "hardware_application_checks": {
+    "physical_router_verified": true,
+    "single_manual_reselection_seconds": 30.2,
+    "final_profile_activated_before_data_registration": true,
+    "actual_arfcn_and_scs_confirmed": true,
+    "same_pci_different_frequency_regression": true,
+    "minutes_since_registration": 45.9,
+    "on_preferred_frequency_reads": 72,
+    "ipv4_https": 200,
+    "ipv6_https": 200,
+    "automatic_return_requires_live_measurement_and_idle_rrc": true,
+    "automatic_return_success_and_defer_paths_verified_in_replay": true,
+    "natural_loss_and_measured_return_hardware_tested": false
+  },
+  "sha256": {
+    "ultra-25.12-20261204-r20-nradio-c2000ultra-sysupgrade.bin": "14ac95b6e0ef6c712f54bd0e671f7bbeeee8033a087bc413f744c3323f297180",
+    "ultra-25.12-20261204-r20-optional-packages.tar.gz": "ca2f18880067a0ab55089e3f960c8f7d2cf4c79f684191bede856c58889494fa"
+  }
+}

@@ -13,7 +13,7 @@ import {
 import { ATService, type ATResponse, type URCData } from '@/services/at';
 import { useATReady } from '@/hooks/useATReady';
 import { useMediaQuery } from '@/hooks/useMediaQuery';
-import { getBandFromArfcn, getDefaultScsType } from '@/modem/parse';
+import { getBandFromArfcn, getDefaultScsType, parseMONSC } from '@/modem/parse';
 import {
   buildLockCommand,
   checkArfcn,
@@ -63,6 +63,8 @@ const NetworkSettings: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [commandBusy, setBusy] = useState(false);
   const [relock, setRelock] = useState<RelockStatus | null>(null);
+  const [ready, setReady] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<{ text: string; warning: boolean } | null>(null);
   const busy = commandBusy || relock?.phase === 'running';
   const [activeKeys, setActiveKeys] = useState<string[]>(['nrLock']);
   const [lteLockType, setLteLockType] = useState(0);
@@ -187,7 +189,39 @@ const NetworkSettings: React.FC = () => {
     }
   };
 
-  useATReady(fetchCurrent);
+  useATReady(() => { setReady(true); void fetchCurrent(); });
+
+  // Read the applied lock and serving cell without replacing edits in the form.
+  useEffect(() => {
+    if (!ready || busy || scanning) { setLiveStatus(null); return undefined; }
+    let active = true;
+    let timer: number;
+    const refresh = async () => {
+      if (!document.hidden) {
+        let text = '当前驻留暂未读到';
+        let warning = true;
+        try {
+          const lock = await at().sendCommand('AT^NRFREQLOCK?');
+          const applied = lock.success && typeof lock.data === 'string' ? parseLockResponse(lock.data, '^NRFREQLOCK') : null;
+          if (!active) return;
+          const result = await at().sendCommand('AT^MONSC');
+          const cell = result.success && typeof result.data === 'string' ? parseMONSC(result.data) : null;
+          if (cell && Number.isInteger(cell.pci)) {
+            text = '当前驻留 ' + cell.sysMode + ' ' + cell.channel + ' · PCI ' + cell.pci;
+            if (applied?.lockType === 1) {
+              const matches = cell.sysMode === 'NR' && applied.items.some((i) => i.arfcn === cell.channel && i.scs === cell.scs);
+              warning = !matches;
+              text += matches ? ' · 已在所设频点' : ' · 当前使用备用，所设频点 ' + applied.items.map((i) => i.arfcn).join('、');
+            } else { warning = !applied; }
+          }
+        } catch { /* The next sample will retry after a temporary AT outage. */ }
+        if (active) setLiveStatus({ text: text + ' · ' + new Date().toLocaleTimeString(), warning });
+      }
+      if (active) timer = window.setTimeout(refresh, 15000);
+    };
+    void refresh();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [ready, busy, scanning]);
 
   useEffect(() => {
     if (relock?.phase !== 'running') return undefined;
@@ -482,10 +516,11 @@ const NetworkSettings: React.FC = () => {
           />
         ) : null}
         <PageCard title="锁频设置" extra={<Button theme="solid" type="primary" loading={busy} disabled={scanning} onClick={applyLock}>应用锁频</Button>}>
+          {liveStatus && <Banner type={liveStatus.warning ? 'warning' : 'info'} title={liveStatus.text} />}
           {relock?.phase === 'running' && <Banner type="info" title="正在比较所选频点的小区并恢复拨号，5G 会短暂中断。" />}
           {relock?.phase === 'error' && <Banner type="warning" title={'上次重锁未完成 · ' + relock.message} />}
           {relock?.phase === 'done' && relock.serving && (
-            <Banner type="success" title={'上次重锁已确认驻留 · 频点 ' + relock.serving.arfcn + ' · PCI ' + relock.serving.pci
+            <Banner type="info" title={'上次重锁已确认驻留 · 频点 ' + relock.serving.arfcn + ' · PCI ' + relock.serving.pci
               + ' · RSRP ' + relock.serving.rsrp + ' dBm（实测 ' + (relock.cells?.length ?? 0) + ' 个候选小区）'} />
           )}
           {nrLockType === 1 && relock && relock.phase !== 'running' && (

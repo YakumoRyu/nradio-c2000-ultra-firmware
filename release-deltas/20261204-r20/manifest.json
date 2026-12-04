@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "assets": [
+    {
+      "base_tag": "ultra-25.12-20261204-r19",
+      "base_asset": "ultra-25.12-20261204-r19-nradio-c2000ultra-sysupgrade.bin",
+      "base_sha256": "cad137873dba1f3f09550bdf78ea8f68404098b9702abf3eef2400dc002d6051",
+      "target_tag": "ultra-25.12-20261204-r20",
+      "target_asset": "ultra-25.12-20261204-r20-nradio-c2000ultra-sysupgrade.bin",
+      "target_sha256": "14ac95b6e0ef6c712f54bd0e671f7bbeeee8033a087bc413f744c3323f297180",
+      "target_bytes": 218113247,
+      "delta": "release-deltas/20261204-r20/nradio-c2000ultra-sysupgrade.bin.bsdiff",
+      "delta_sha256": "45ac667fc105ad3816da056e878ca718a1e50febb76e14885b886f8108cb94dc",
+      "delta_bytes": 2784109
+    },
+    {
+      "base_tag": "ultra-25.12-20261204-r19",
+      "base_asset": "ultra-25.12-20261204-r19-optional-packages.tar.gz",
+      "base_sha256": "31e3db2c9833ff994920791a8fba25a18e05772a902a7ea2396c234e51af1765",
+      "target_tag": "ultra-25.12-20261204-r20",
+      "target_asset": "ultra-25.12-20261204-r20-optional-packages.tar.gz",
+      "target_sha256": "ca2f18880067a0ab55089e3f960c8f7d2cf4c79f684191bede856c58889494fa",
+      "target_bytes": 153245013,
+      "delta": "release-deltas/20261204-r20/optional-packages.tar.gz.bsdiff",
+      "delta_sha256": "b4283eb893baeb2cece4f2a95079cfd2ed37095f63a889768671bfb16f22176c",
+      "delta_bytes": 14072207
+    }
+  ]
+}

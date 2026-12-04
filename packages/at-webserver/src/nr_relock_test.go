@@ -70,13 +70,23 @@ func TestRelockConfirmsServingCellAndRestoresOnFailure(t *testing.T) {
 			m.nr = fieldReply
 			baseCall := m.q.call
 			tried, released := false, false
+			offAfterFinal, activated, dialedUnderTrial := false, false, false
 			ok := func(reply string) map[string]any { return map[string]any{"status": "success", "response": reply} }
 			m.q.call = func(ctx context.Context, obj, method string, p map[string]any) (map[string]any, error) {
 				cmd, _ := p["at_cmd"].(string)
+				if released && cmd == "AT+CFUN=0" {
+					offAfterFinal = true
+				}
+				if offAfterFinal && cmd == "AT+CFUN=1" {
+					activated = true
+				}
+				if cmd == "AT^NDISDUP=1,1" && tried && !released {
+					dialedUnderTrial = true
+				}
 				switch cmd {
 				case "AT^MONSC":
 					reply := "^MONSC: NR,001,01,424110,0,12,12D,123,-90,-14,-1\nOK"
-					if tried && scenario != "wrong-trial" && !(released && scenario == "wrong-after-frequency") {
+					if tried && scenario != "wrong-trial" && (!released || activated && scenario != "wrong-after-frequency") {
 						reply = "^MONSC: NR,001,01,620016,1,34,64,345,-66,-10,29\nOK"
 					}
 					return ok(reply), nil
@@ -114,6 +124,9 @@ func TestRelockConfirmsServingCellAndRestoresOnFailure(t *testing.T) {
 			channels, _ := req.channels()
 			result, err := m.q.relockNR(context.Background(), req, channels, time.Second)
 			if scenario == "strongest" {
+				if !activated || dialedUnderTrial {
+					t.Fatal("final profile did not own the data registration")
+				}
 				if err != nil || result.Serving == nil || result.Serving.PCI != 100 || result.Serving.RSRP != -66 || len(result.Cells) != 2 {
 					t.Fatal(result, err)
 				}

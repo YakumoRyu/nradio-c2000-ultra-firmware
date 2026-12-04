@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Prefer consistently stronger measured NR neighbors through the shared AT owner."""
 import argparse
+import asyncio
 from contextlib import ExitStack
 import fcntl
 import json
@@ -51,6 +52,8 @@ def checked_config(values):
     if result['preferred_mobility'] not in (0,1):raise ValueError('invalid_preferred_mobility')
     result['preferred_pci']=int(values.get('preferred_pci','-1'))
     if not -1<=result['preferred_pci']<=1007:raise ValueError('invalid_preferred_pci')
+    result['online_return']=values.get('online_return','0')
+    if result['online_return'] not in ('0','1'):raise ValueError('invalid_online_return')
     return result
 
 def at(port,command):
@@ -121,7 +124,35 @@ def home_cell(row,cfg):
     return (cfg['preferred_mobility']==1 and cfg['preferred_pci']>=0 and
             (row.get('arfcn'),row.get('scs'),row.get('pci'))==(cfg['preferred_arfcn'],cfg['preferred_scs'],cfg['preferred_pci']))
 
+def waiting_for_frequency(current,cfg):
+    return (cfg.get('online_return')=='1' and cfg['preferred_mobility']==1 and cfg['preferred_arfcn']>0 and
+            (current['arfcn'],current['scs'])!=(cfg['preferred_arfcn'],cfg['preferred_scs']))
+
+def on_preferred_frequency(row,cfg):
+    return (row['arfcn'],row['scs'])==(cfg['preferred_arfcn'],cfg['preferred_scs'])
+
+def beam_neighbors(raw,current,cfg):
+    """NRSSBID carries decimal PCI and no RSRQ. Only use beams anchored to this serving cell."""
+    for line in raw.splitlines():
+        if not line.strip().startswith('^NRSSBID:'):continue
+        fields=line.partition(':')[2].strip().split(',')
+        try:
+            if len(fields)<23 or (int(fields[0]),int(fields[2]))!=(current['arfcn'],current['pci']):continue
+            count=int(fields[22])
+            if not 0<=count<=(len(fields)-23)//12:continue
+            rows=[]
+            for i in range(count):
+                k=23+i*12
+                pci,freq,power,sinr=map(int,fields[k:k+4])
+                if freq==cfg['preferred_arfcn'] and 0<=pci<=1007 and -110<=power<=-31 and cfg['min_sinr_db']<=sinr<=50:
+                    rows.append({'arfcn':freq,'scs':cfg['preferred_scs'],'pci':pci,'rsrp':power,'sinr':sinr,'rsrq':None})
+            return rows
+        except ValueError:continue
+    return []
+
 def acceptable(row,current,cfg):
+    if waiting_for_frequency(current,cfg) and on_preferred_frequency(row,cfg):
+        return -110<=row['rsrp']<=-31 and row['sinr']>=cfg['min_sinr_db']
     returning=(row['arfcn'],row['scs'])!=(current['arfcn'],current['scs'])
     if home_cell(row,cfg) and (returning or key(row)==key(current)):
         return (row['rsrp']>=current['rsrp']-3 and row['sinr']>=max(cfg['min_sinr_db'],current['sinr']-cfg['max_sinr_loss_db'])
@@ -137,6 +168,7 @@ def decide(current,candidates,state,cfg,now):
     mobile=cfg['preferred_mobility']
     eligible=[]
     for row in candidates:
+        if waiting_for_frequency(current,cfg) and not on_preferred_frequency(row,cfg):continue
         same_channel=(row['arfcn'],row['scs'])==(current['arfcn'],current['scs'])
         if home_cell(current,cfg) and current['sinr']>=cfg['min_sinr_db'] and not same_channel:
             continue
@@ -146,12 +178,15 @@ def decide(current,candidates,state,cfg,now):
     if not eligible:
         phase='preferred_frequency_active' if preferred and current['arfcn']==preferred else 'current_best_observed'
         if preferred and current['arfcn']!=preferred:phase='preferred_frequency_unavailable'
+        if waiting_for_frequency(current,cfg):
+            phase='fallback_preferred_below_threshold' if any(on_preferred_frequency(c,cfg) for c in candidates) else 'fallback_preferred_not_measured'
         result.update(phase=phase,candidate=None,count=0,preferred_arfcn=preferred)
         result.pop('better_neighbor',None)
         return result,None
     on_preferred=(current['arfcn'],current['scs'])==(preferred,cfg['preferred_scs'])
-    best=max(eligible,key=lambda row:(not on_preferred and home_cell(row,cfg),row['arfcn']==preferred,
-                                      row['rsrp'],row['sinr'],row['rsrq']))
+    prefer_old_pci=not on_preferred and not waiting_for_frequency(current,cfg)
+    best=max(eligible,key=lambda row:(prefer_old_pci and home_cell(row,cfg),row['arfcn']==preferred,
+                                      row['rsrp'],row['sinr'],row['rsrq'] if row['rsrq'] is not None else -100))
     if state.get('current') and key(state['current'])!=key(current):result.update(candidate=None,count=0)
     if result.get('candidate')==key(best):
         if now-result.get('candidate_sample_at',0)>=45:
@@ -200,6 +235,49 @@ def internet_ok(require_ipv6):
 
 def read_lock(port):
     return lock_command(at(port,LOCK_QUERY))
+
+async def request_measured_return(current,target,cfg,baseline):
+    """Use the same local AT owner as the WebUI. Recheck eligibility before any radio change."""
+    import aiohttp
+    def option(name,default):
+        p=subprocess.run(['uci','-q','get','at-webserver.config.'+name],capture_output=True,text=True,timeout=5)
+        return p.stdout.strip() if p.returncode==0 else default
+    ws_port=int(option('websocket_port','8765'))
+    if not 1<=ws_port<=65535:raise ValueError('invalid_websocket_port')
+    key_value=option('websocket_auth_key','')
+    request={'nr':{'type':1,'mobility':1,'bands':str(band_for_frequency(target['arfcn'])),
+                   'arfcns':str(target['arfcn']),'scs_types':str(target['scs'])},
+             'return':{'source_arfcn':current['arfcn'],'source_scs':current['scs'],'source_pci':current['pci'],
+                       'plmn':current['mcc']+current['mnc'],'pci':target['pci'],'rsrp':target['rsrp'],
+                       'min_sinr':cfg['min_sinr_db'],'expected':baseline,'seen':int(time.time())}}
+    async with aiohttp.ClientSession(trust_env=False) as client:
+        async with client.ws_connect(f'http://127.0.0.1:{ws_port}/',timeout=5) as ws:
+            async def response():
+                while True:
+                    msg=await ws.receive(timeout=10)
+                    if msg.type!=aiohttp.WSMsgType.TEXT:raise RuntimeError('return_connection_closed')
+                    if msg.data=='ping':
+                        await ws.send_str('pong')
+                        continue
+                    if msg.data=='pong':continue
+                    value=json.loads(msg.data)
+                    if isinstance(value,dict) and 'type' not in value:return value
+            if key_value:
+                await ws.send_json({'auth_key':key_value})
+                if not (await response()).get('success'):raise RuntimeError('local_auth_failed')
+            async def status(command):
+                await ws.send_str(command)
+                value=await response()
+                if not value.get('success'):raise RuntimeError('return_request_refused')
+                line=next(x for x in value['data'].splitlines() if x.startswith('+NRRELOCK:'))
+                return json.loads(line.partition(':')[2])
+            result=await status('AT+NRRETURN='+json.dumps(request,separators=(',',':')))
+            job=result['id']
+            while result['phase']=='running':
+                await asyncio.sleep(2)
+                result=await status('AT+NRRELOCK?')
+                if result['id']!=job:raise RuntimeError('return_superseded')
+            return result
 
 def read_serving(port):
     raw=at(port,'AT^MONSC')
@@ -434,6 +512,14 @@ def main():
                     report(old_state,state)
                     return
                 cells=neighbors(at(port,'AT^MONNC'),current,cfg)
+                if waiting_for_frequency(current,cfg):
+                    known={key(row) for row in cells}
+                    try:beams=beam_neighbors(at(port,'AT^NRSSBID?'),current,cfg)
+                    except RuntimeError:beams=[]
+                    cells.extend(row for row in beams if key(row) not in known)
+                    visible={key(row) for row in cells if on_preferred_frequency(row,cfg)}
+                    if state.get('attempted_return') not in visible:state.pop('attempted_return',None)
+                else:state.pop('attempted_return',None)
                 candidates=list(cells)
                 # After losing the home cell, the modem can hand over on its own.
                 # Relinquish our old PCI hint once that handover is confirmed.
@@ -462,7 +548,26 @@ def main():
                 state,target=decide(current,candidates,state,cfg,time.time())
                 state['measured_neighbors']=len(cells)
                 state['no_nr_samples']=0
-                if target:
+                if target and waiting_for_frequency(current,cfg) and on_preferred_frequency(target,cfg):
+                    if state.get('attempted_return')==key(target):
+                        state['phase']='fallback_waiting_for_new_measurement'
+                    elif not re.search(r'\^RRCSTAT:\s*\d+,\s*[02](?:\s|$)',at(port,'AT^RRCSTAT?')):
+                        state['phase']='fallback_waiting_for_idle'
+                    elif baseline in (desired,UNLOCKED):
+                        # The WebUI takes the scan journal lock and the modem lease itself.
+                        # Keep the policy lock until the device-side transaction finishes.
+                        fcntl.flock(scanlock,fcntl.LOCK_UN)
+                        # A lost reply must not replay a transition on a working fallback.
+                        state['attempted_return']=key(target)
+                        report(old_state,state|{'phase':'measured_return_pending'})
+                        result=asyncio.run(asyncio.wait_for(request_measured_return(current,target,cfg,baseline),180))
+                        if result.get('attempted'):record_attempt(state,time.time())
+                        else:state.pop('attempted_return',None)
+                        state['phase']='measured_frequency_returned' if result.get('phase')=='done' else 'measured_return_deferred'
+                        state['expected_lock']=read_lock(port)
+                        state['current']=read_serving(port)
+                        if state['expected_lock']==desired:state['lock_owner']='preference'
+                elif target:
                     record_attempt(state,time.time())
                     state['phase'],state['expected_lock']=select_cell(current,target,cfg,baseline)
                     if state['phase']=='selected':

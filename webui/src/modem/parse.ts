@@ -300,6 +300,7 @@ export interface ServingCell {
   mcc: string;
   mnc: string;
   channel: string;
+  scs?: number;
   cid: string;
   pci: number;
   lac: string;
@@ -338,6 +339,7 @@ export function parseMONSC(raw: string): ServingCell | null {
       mcc,
       mnc,
       channel,
+      scs: Number(data[4]),
       cid: parseInt(data[5]?.trim() || '0', 16).toString(),
       pci: parseInt(data[6]?.trim() || '0', 16),
       lac: parseInt(data[7]?.trim() || '0', 16).toString(),

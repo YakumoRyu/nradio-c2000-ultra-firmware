@@ -1,0 +1,33 @@
+{
+  "release": "ultra-maintenance-20261204-2",
+  "upgrades_from": "r19 with matching r4 package and selection helper",
+  "webui": "3.0.2-r5",
+  "archive_sha256": "6199ecd82dd36aee0be5b8673521b4a4839074e94677d5abc891d9bd7ebc122b",
+  "r5_ipk_sha256": "606d7f1be98010d9962129d3cfaaa1011c1775951e7777be417f339b3bfc24f6",
+  "rollback_r4_ipk_sha256": "cacccc5a3ab7ca8cd7b4a70a41d154d07b699602999077d2f52c649a1b9cd4ad",
+  "selection_helper_sha256": "15ff07702c93170c8116aa89d0113c566f652c44e8973d4c20467bdddaf00878",
+  "rebuilt_binary_matches_hardware_package": true,
+  "rebuilt_webui_matches_hardware_package": true,
+  "native_opkg_tested_on_offline_r18_root": [
+    "apply",
+    "repeat apply",
+    "preserve config edits",
+    "rollback",
+    "repeat rollback"
+  ],
+  "runtime_service_control_in_offline_test": "simulated",
+  "hardware_application_checks": {
+    "physical_router_verified": true,
+    "single_manual_reselection_seconds": 30.2,
+    "final_profile_activated_before_data_registration": true,
+    "actual_arfcn_and_scs_confirmed": true,
+    "same_pci_different_frequency_regression": true,
+    "minutes_since_registration": 45.9,
+    "on_preferred_frequency_reads": 72,
+    "ipv4_https": 200,
+    "ipv6_https": 200,
+    "automatic_return_requires_live_measurement_and_idle_rrc": true,
+    "automatic_return_success_and_defer_paths_verified_in_replay": true,
+    "natural_loss_and_measured_return_hardware_tested": false
+  }
+}

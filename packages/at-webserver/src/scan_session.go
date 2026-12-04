@@ -197,6 +197,10 @@ func writeScanJournal(path string, s scanSession) error {
 }
 
 func (q *qmodemBackend) prepareScan(ctx context.Context, timeout time.Duration) (restore func() error, err error) {
+	return q.prepareRadio(ctx, timeout, true, nil)
+}
+
+func (q *qmodemBackend) prepareRadio(ctx context.Context, timeout time.Duration, forScan bool, beforeChange func() error) (restore func() error, err error) {
 	path := q.journalPath()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
@@ -269,6 +273,11 @@ func (q *qmodemBackend) prepareScan(ctx context.Context, timeout time.Duration) 
 			s.Active = append(s.Active, cid)
 		}
 	}
+	if beforeChange != nil {
+		if e = beforeChange(); e != nil {
+			return nil, e
+		}
+	}
 	if e = writeScanJournal(path, s); e != nil {
 		return nil, e
 	}
@@ -303,6 +312,9 @@ func (q *qmodemBackend) prepareScan(ctx context.Context, timeout time.Duration) 
 		if _, err = q.scanAT(ctx, "AT^SETAUTODIAL=0"); err != nil {
 			return nil, err
 		}
+	}
+	if !forScan {
+		return restore, nil
 	}
 	if s.ClearNR || s.ClearLTE {
 		if _, err = q.scanAT(ctx, "AT+CFUN=0"); err != nil {
@@ -442,8 +454,12 @@ func (q *qmodemBackend) applyScanNetwork(ctx context.Context, s scanSession) err
 			return radioErr
 		}
 	}
+	return q.resumeScanData(ctx, s)
+}
+
+func (q *qmodemBackend) resumeScanData(ctx context.Context, s scanSession) error {
 	if s.Autodial != "AT^SETAUTODIAL=0" {
-		if _, err = q.scanAT(ctx, s.Autodial); err != nil {
+		if _, err := q.scanAT(ctx, s.Autodial); err != nil {
 			return err
 		}
 	}

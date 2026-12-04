@@ -138,6 +138,63 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(m.preferred_lock(c),'AT^NRFREQLOCK=1,1,1,"78","635000","1"')
         with self.assertRaises(ValueError):m.checked_config({'preferred_mobility':'2'})
 
+    def test_online_return_recognizes_frequency_even_when_pci_is_reused(self):
+        self.cfg.update(preferred_mobility=1,preferred_arfcn=632000,preferred_scs=1,preferred_pci=100,online_return='1')
+        different=self.good|{'arfcn':632000,'pci':self.current['pci'],'rsrp':-87,'sinr':8,'rsrq':-13}
+        stronger=different|{'pci':244,'rsrp':-84}
+        fallback=self.good|{'rsrp':-56}
+        state={}
+        for now in (10000,10060,10120):
+            state,target=self.decide([different,stronger,fallback],state,now)
+        self.assertEqual(target,stronger)
+        state,target=self.decide([fallback])
+        self.assertIsNone(target)
+        self.assertEqual(state['phase'],'fallback_preferred_not_measured')
+        state,target=self.decide([different|{'rsrp':-115}])
+        self.assertEqual(state['phase'],'fallback_preferred_below_threshold')
+        self.assertIsNone(target)
+
+    def test_online_ssb_measurements_require_the_current_anchor(self):
+        self.cfg.update(preferred_mobility=1,preferred_arfcn=632000,preferred_scs=0,online_return='1')
+        fields=['0']*35
+        fields[0],fields[2],fields[22]='635000','100','1'
+        fields[23:27]=['100','632000','-81','12']
+        row=m.beam_neighbors('^NRSSBID: '+','.join(fields),self.current,self.cfg)[0]
+        self.assertEqual((row['pci'],row['scs'],row['rsrq']),(100,0,None))
+        fields[2]='23'
+        self.assertFalse(m.beam_neighbors('^NRSSBID: '+','.join(fields),self.current,self.cfg))
+
+    def test_idle_measured_return_releases_scan_lock_and_confirms_actual_frequency(self):
+        pref='AT^NRFREQLOCK=1,1,1,"78","632000","1"'
+        cfg={'enabled':'1','preferred_arfcn':'632000','preferred_pci':'100','preferred_mobility':'1','online_return':'1'}
+        for mode in ('absent','busy','return','failed-once'):
+            with self.subTest(mode=mode),tempfile.TemporaryDirectory() as directory:
+                root=Path(directory)
+                freq=635000
+                requests=[]
+                def query(port,cmd):
+                    if cmd==m.LOCK_QUERY:return '^NRFREQLOCK: 1\n1,1\n78,632000,1\nOK'
+                    if cmd=='AT^MONSC':return f'^MONSC: NR,001,01,{freq},1,1,64,1,-75,-10,20\nOK'
+                    if cmd=='AT^MONNC':return '^MONNC: NR,'+('635000' if mode=='absent' else '632000')+',64,-82,-12,12\nOK'
+                    if cmd=='AT^NRSSBID?':return 'OK'
+                    if cmd=='AT^RRCSTAT?':return '^RRCSTAT: 0,'+('1' if mode=='busy' else '0')+'\nOK'
+                    self.fail('unexpected radio command '+cmd)
+                async def request(current,target,cfg,baseline):
+                    nonlocal freq
+                    self.assertEqual((current['arfcn'],target['arfcn'],baseline),(635000,632000,pref))
+                    with open(str(m.SCAN)+'.lock','a') as guard:
+                        m.fcntl.flock(guard,m.fcntl.LOCK_EX|m.fcntl.LOCK_NB)
+                    requests.append(target['pci'])
+                    if mode=='failed-once':return {'attempted':True,'phase':'error'}
+                    freq=target['arfcn']
+                    return {'attempted':True,'phase':'done'}
+                with self.runtime(root,query),patch.object(m,'config',return_value=cfg),patch.object(m,'request_measured_return',request),patch.object(sys,'argv',['cell-preference']):
+                    for t in (10000,10060,10120,10200,12000,12060,12120):
+                        with patch.object(m.time,'time',return_value=t):m.main()
+                    state=m.load(m.STATE)
+                    self.assertEqual(requests,[100] if mode in ('return','failed-once') else [])
+                    self.assertEqual(state['current']['arfcn'],632000 if mode=='return' else 635000)
+
     def test_mobile_policy_can_improve_on_fallback_frequency(self):
         self.cfg.update(preferred_mobility=1,preferred_arfcn=632000)
         state={}
